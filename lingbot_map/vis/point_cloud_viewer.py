@@ -102,6 +102,7 @@ class PointCloudViewer:
         self.conf_list = conf_list
         self.vis_threshold = vis_threshold
         self.point_size = point_size
+        self.downsample_factor = downsample_factor
         self.tt = lambda x: torch.from_numpy(x).float().to(device)
 
         # Process the prediction dictionary to create pc_list, color_list, conf_list
@@ -409,7 +410,7 @@ class PointCloudViewer:
             "Camera Size", min=0.01, max=0.5, step=0.01, initial_value=0.1
         )
         self.downsample_slider = self.server.gui.add_slider(
-            "Downsample Factor", min=1, max=1000, step=1, initial_value=10
+            "Downsample Factor", min=1, max=1000, step=1, initial_value=self.downsample_factor
         )
         self.show_camera_checkbox = self.server.gui.add_checkbox(
             "Show Camera", initial_value=self.show_camera
@@ -508,6 +509,22 @@ class PointCloudViewer:
         @self.glb_export_button.on_click
         def _(_) -> None:
             self._export_glb()
+
+        # PLY export controls (points only, no camera frustums; reuses the
+        # same downsample/saturation/brightness/opacity settings as GLB export)
+        with self.server.gui.add_folder("Export PLY"):
+            self.ply_output_path = self.server.gui.add_text(
+                "Output Path", initial_value="export.ply"
+            )
+            self.ply_export_button = self.server.gui.add_button(
+                "Export PLY",
+                hint="Export current filtered point cloud as PLY.",
+            )
+            self.ply_status = self.server.gui.add_text("Status", initial_value="Ready")
+
+        @self.ply_export_button.on_click
+        def _(_) -> None:
+            self._export_ply()
 
         # Video saving controls
         with self.server.gui.add_folder("Video Saving"):
@@ -621,17 +638,15 @@ class PointCloudViewer:
                 if i % downsample_factor == 0:
                     self.add_camera(step)
 
-    def _export_glb(self):
-        """Export current filtered point clouds and cameras as a GLB file."""
-        try:
-            import trimesh
-        except ImportError:
-            self.glb_status.value = "Error: pip install trimesh"
-            return
+    def _collect_export_points(self):
+        """Collect+color-enhance currently visible, filtered points/colors.
 
-        self.glb_status.value = "Collecting points..."
-        print("Exporting GLB...")
+        Shared by GLB and PLY export so both formats reflect the same
+        downsample/saturation/brightness/opacity GUI settings.
 
+        Returns:
+            (vertices, colors_u8, colors_rgba, scene_scale) or None if empty.
+        """
         # Collect all currently visible, filtered points and colors
         all_points = []
         all_colors = []
@@ -652,8 +667,7 @@ class PointCloudViewer:
                 all_colors.append(cols)
 
         if not all_points:
-            self.glb_status.value = "Error: no points to export"
-            return
+            return None
 
         vertices = np.concatenate(all_points, axis=0)
         colors_rgb = np.concatenate(all_colors, axis=0)
@@ -691,6 +705,39 @@ class PointCloudViewer:
         lo = np.percentile(vertices, 5, axis=0)
         hi = np.percentile(vertices, 95, axis=0)
         scene_scale = max(np.linalg.norm(hi - lo), 0.1)
+
+        return vertices, colors_u8, colors_rgba, scene_scale
+
+    def _first_camera_extrinsics(self):
+        """World-to-camera extrinsic (1, 4, 4) of the first visible step, or None."""
+        if self.cam_dict is None or len(self.all_steps) == 0:
+            return None
+        step0 = self.all_steps[0]
+        R0 = self.cam_dict["R"][step0] if "R" in self.cam_dict else np.eye(3)
+        t0 = self.cam_dict["t"][step0] if "t" in self.cam_dict else np.zeros(3)
+        c2w_0 = np.eye(4)
+        c2w_0[:3, :3] = R0
+        c2w_0[:3, 3] = t0
+        w2c_0 = np.linalg.inv(c2w_0)
+        return np.expand_dims(w2c_0, 0)
+
+    def _export_glb(self):
+        """Export current filtered point clouds and cameras as a GLB file."""
+        try:
+            import trimesh
+        except ImportError:
+            self.glb_status.value = "Error: pip install trimesh"
+            return
+
+        self.glb_status.value = "Collecting points..."
+        print("Exporting GLB...")
+
+        collected = self._collect_export_points()
+        if collected is None:
+            self.glb_status.value = "Error: no points to export"
+            return
+        vertices, colors_u8, colors_rgba, scene_scale = collected
+        alpha = self.glb_opacity_slider.value
 
         scene_3d = trimesh.Scene()
 
@@ -773,16 +820,9 @@ class PointCloudViewer:
                     scene_3d.add_geometry(traj_mesh)
 
         # Align scene using first camera extrinsic
-        if self.cam_dict is not None and len(self.all_steps) > 0:
+        extrinsics = self._first_camera_extrinsics()
+        if extrinsics is not None:
             from lingbot_map.vis.glb_export import apply_scene_alignment
-            step0 = self.all_steps[0]
-            R0 = self.cam_dict["R"][step0] if "R" in self.cam_dict else np.eye(3)
-            t0 = self.cam_dict["t"][step0] if "t" in self.cam_dict else np.zeros(3)
-            c2w_0 = np.eye(4)
-            c2w_0[:3, :3] = R0
-            c2w_0[:3, 3] = t0
-            w2c_0 = np.linalg.inv(c2w_0)
-            extrinsics = np.expand_dims(w2c_0, 0)
             scene_3d = apply_scene_alignment(scene_3d, extrinsics)
 
         output_path = self.glb_output_path.value
@@ -792,6 +832,45 @@ class PointCloudViewer:
         mode_str = f"spheres r={self.glb_sphere_radius_slider.value}" if export_mode == "Spheres" else "points"
         self.glb_status.value = f"Saved: {output_path} ({n_pts:,} {mode_str})"
         print(f"GLB exported to {output_path} ({n_pts:,} {mode_str})")
+
+    def _export_ply(self):
+        """Export current filtered point cloud (points only, no cameras) as a PLY file."""
+        try:
+            import trimesh
+        except ImportError:
+            self.ply_status.value = "Error: pip install trimesh"
+            return
+
+        self.ply_status.value = "Collecting points..."
+        print("Exporting PLY...")
+
+        collected = self._collect_export_points()
+        if collected is None:
+            self.ply_status.value = "Error: no points to export"
+            return
+        vertices, colors_u8, _colors_rgba, _scene_scale = collected
+
+        # Align with the same first-camera-relative transform used for GLB
+        # export, so GLB/PLY exports of the same view line up.
+        extrinsics = self._first_camera_extrinsics()
+        if extrinsics is not None:
+            from lingbot_map.vis.glb_export import get_opengl_conversion_matrix, transform_points
+            from scipy.spatial.transform import Rotation
+            opengl_conversion_matrix = get_opengl_conversion_matrix()
+            align_rotation = np.eye(4)
+            align_rotation[:3, :3] = Rotation.from_euler("y", 180, degrees=True).as_matrix()
+            initial_transformation = (
+                np.linalg.inv(extrinsics[0]) @ opengl_conversion_matrix @ align_rotation
+            )
+            vertices = transform_points(initial_transformation, vertices)
+
+        point_cloud = trimesh.PointCloud(vertices=vertices, colors=colors_u8)
+        output_path = self.ply_output_path.value
+        point_cloud.export(output_path)
+
+        n_pts = len(vertices)
+        self.ply_status.value = f"Saved: {output_path} ({n_pts:,} points)"
+        print(f"PLY exported to {output_path} ({n_pts:,} points)")
 
     @staticmethod
     def _build_trajectory_tube(positions, radius, colormap, num_cameras):

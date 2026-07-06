@@ -92,7 +92,10 @@ def load_images(image_folder=None, video_path=None, fps=10, image_ext=".jpg,.png
         paths = []
         for ext in exts:
             paths.extend(glob.glob(os.path.join(image_folder, f"*{ext}")))
-        paths = sorted(paths)
+        # Case-insensitive filesystems (Windows, default macOS) match the same
+        # files for differently-cased extensions (e.g. *.jpg and *.JPG), so
+        # dedupe before sorting to avoid loading + inferring on each image twice.
+        paths = sorted(set(paths))
         resolved_folder = image_folder
 
     if first_k is not None and first_k > 0:
@@ -413,6 +416,16 @@ def main():
                         help="Save sky mask visualizations (original | mask | overlay) to this directory")
     parser.add_argument("--export_preprocessed", type=str, default=None,
                         help="Export stride-sampled, resized/cropped images to this folder")
+    parser.add_argument("--save_glb", type=str, default=None,
+                        help="Immediately export the reconstructed point cloud to this GLB "
+                             "file path after inference, without needing the GUI 'Export GLB' "
+                             "button. Uses the same conf_threshold/downsample_factor filtering "
+                             "as the interactive viewer.")
+    parser.add_argument("--save_ply", type=str, default=None,
+                        help="Immediately export the reconstructed point cloud to this PLY "
+                             "file path after inference, without needing the GUI 'Export PLY' "
+                             "button. Uses the same conf_threshold/downsample_factor filtering "
+                             "as the interactive viewer.")
 
     args = parser.parse_args()
     assert args.image_folder or args.video_path, \
@@ -594,6 +607,18 @@ def main():
             sky_mask_dir=args.sky_mask_dir,
             sky_mask_visualization_dir=args.sky_mask_visualization_dir,
         )
+        if args.save_glb:
+            out_dir = os.path.dirname(os.path.abspath(args.save_glb))
+            os.makedirs(out_dir, exist_ok=True)
+            viewer.glb_output_path.value = args.save_glb
+            viewer._export_glb()
+
+        if args.save_ply:
+            out_dir = os.path.dirname(os.path.abspath(args.save_ply))
+            os.makedirs(out_dir, exist_ok=True)
+            viewer.ply_output_path.value = args.save_ply
+            viewer._export_ply()
+
         print(f"3D viewer at http://localhost:{args.port}")
         viewer.run()
     except ImportError:

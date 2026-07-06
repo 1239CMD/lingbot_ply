@@ -37,7 +37,7 @@ from lingbot_map.vis.sky_segmentation import (
     load_or_create_sky_masks,
     segment_sky,
 )
-from lingbot_map.vis.glb_export import predictions_to_glb
+from lingbot_map.vis.glb_export import predictions_to_glb, predictions_to_ply
 
 __all__ = [
     # Main viewer
@@ -46,6 +46,8 @@ __all__ = [
     "viser_wrapper",
     # GLB export
     "predictions_to_glb",
+    # PLY export
+    "predictions_to_ply",
     # Utilities
     "CameraState",
     "colorize",

@@ -32,52 +32,28 @@ except ImportError:
     print("trimesh not found. GLB export will not work.")
 
 
-def predictions_to_glb(
+def _prepare_point_cloud_data(
     predictions: dict,
     conf_thres: float = 50.0,
     filter_by_frames: str = "all",
     mask_black_bg: bool = False,
     mask_white_bg: bool = False,
-    show_cam: bool = True,
     mask_sky: bool = False,
     target_dir: Optional[str] = None,
     prediction_mode: str = "Predicted Pointmap",
-) -> "trimesh.Scene":
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, float]:
     """
-    Converts GCT predictions to a 3D scene represented as a GLB file.
-
-    Args:
-        predictions: Dictionary containing model predictions with keys:
-            - world_points: 3D point coordinates (S, H, W, 3)
-            - world_points_conf: Confidence scores (S, H, W)
-            - images: Input images (S, H, W, 3) or (S, 3, H, W)
-            - extrinsic: Camera extrinsic matrices (S, 3, 4)
-        conf_thres: Percentage of low-confidence points to filter out
-        filter_by_frames: Frame filter specification ("all" or frame index)
-        mask_black_bg: Mask out black background pixels
-        mask_white_bg: Mask out white background pixels
-        show_cam: Include camera visualization
-        mask_sky: Apply sky segmentation mask
-        target_dir: Output directory for intermediate files
-        prediction_mode: "Predicted Pointmap" or "Predicted Depthmap"
+    Shared filtering logic for GCT predictions: selects the point source,
+    applies confidence/background/sky masking, and derives camera extrinsics.
 
     Returns:
-        trimesh.Scene: Processed 3D scene containing point cloud and cameras
-
-    Raises:
-        ValueError: If input predictions structure is invalid
-        ImportError: If trimesh is not available
+        Tuple of (vertices_3d, colors_rgb, extrinsics_matrices, scene_scale)
     """
-    if trimesh is None:
-        raise ImportError("trimesh is required for GLB export. Install with: pip install trimesh")
-
     if not isinstance(predictions, dict):
         raise ValueError("predictions must be a dictionary")
 
     if conf_thres is None:
         conf_thres = 10.0
-
-    print("Building GLB scene")
 
     # Parse frame filter
     selected_frame_idx = None
@@ -165,6 +141,67 @@ def predictions_to_glb(
         upper_percentile = np.percentile(vertices_3d, 95, axis=0)
         scene_scale = np.linalg.norm(upper_percentile - lower_percentile)
 
+    # Prepare camera matrices
+    num_cameras = len(camera_matrices)
+    extrinsics_matrices = np.zeros((num_cameras, 4, 4))
+    extrinsics_matrices[:, :3, :4] = camera_matrices
+    extrinsics_matrices[:, 3, 3] = 1
+
+    return vertices_3d, colors_rgb, extrinsics_matrices, scene_scale
+
+
+def predictions_to_glb(
+    predictions: dict,
+    conf_thres: float = 50.0,
+    filter_by_frames: str = "all",
+    mask_black_bg: bool = False,
+    mask_white_bg: bool = False,
+    show_cam: bool = True,
+    mask_sky: bool = False,
+    target_dir: Optional[str] = None,
+    prediction_mode: str = "Predicted Pointmap",
+) -> "trimesh.Scene":
+    """
+    Converts GCT predictions to a 3D scene represented as a GLB file.
+
+    Args:
+        predictions: Dictionary containing model predictions with keys:
+            - world_points: 3D point coordinates (S, H, W, 3)
+            - world_points_conf: Confidence scores (S, H, W)
+            - images: Input images (S, H, W, 3) or (S, 3, H, W)
+            - extrinsic: Camera extrinsic matrices (S, 3, 4)
+        conf_thres: Percentage of low-confidence points to filter out
+        filter_by_frames: Frame filter specification ("all" or frame index)
+        mask_black_bg: Mask out black background pixels
+        mask_white_bg: Mask out white background pixels
+        show_cam: Include camera visualization
+        mask_sky: Apply sky segmentation mask
+        target_dir: Output directory for intermediate files
+        prediction_mode: "Predicted Pointmap" or "Predicted Depthmap"
+
+    Returns:
+        trimesh.Scene: Processed 3D scene containing point cloud and cameras
+
+    Raises:
+        ValueError: If input predictions structure is invalid
+        ImportError: If trimesh is not available
+    """
+    if trimesh is None:
+        raise ImportError("trimesh is required for GLB export. Install with: pip install trimesh")
+
+    print("Building GLB scene")
+
+    vertices_3d, colors_rgb, extrinsics_matrices, scene_scale = _prepare_point_cloud_data(
+        predictions,
+        conf_thres=conf_thres,
+        filter_by_frames=filter_by_frames,
+        mask_black_bg=mask_black_bg,
+        mask_white_bg=mask_white_bg,
+        mask_sky=mask_sky,
+        target_dir=target_dir,
+        prediction_mode=prediction_mode,
+    )
+
     colormap = matplotlib.colormaps.get_cmap("gist_rainbow")
 
     # Build scene
@@ -172,13 +209,8 @@ def predictions_to_glb(
     point_cloud_data = trimesh.PointCloud(vertices=vertices_3d, colors=colors_rgb)
     scene_3d.add_geometry(point_cloud_data)
 
-    # Prepare camera matrices
-    num_cameras = len(camera_matrices)
-    extrinsics_matrices = np.zeros((num_cameras, 4, 4))
-    extrinsics_matrices[:, :3, :4] = camera_matrices
-    extrinsics_matrices[:, 3, 3] = 1
-
     # Add cameras
+    num_cameras = len(extrinsics_matrices)
     if show_cam:
         for i in range(num_cameras):
             world_to_camera = extrinsics_matrices[i]
@@ -192,6 +224,76 @@ def predictions_to_glb(
 
     print("GLB Scene built")
     return scene_3d
+
+
+def predictions_to_ply(
+    predictions: dict,
+    conf_thres: float = 50.0,
+    filter_by_frames: str = "all",
+    mask_black_bg: bool = False,
+    mask_white_bg: bool = False,
+    mask_sky: bool = False,
+    target_dir: Optional[str] = None,
+    prediction_mode: str = "Predicted Pointmap",
+    align_scene: bool = True,
+) -> "trimesh.PointCloud":
+    """
+    Converts GCT predictions to a colored point cloud represented as a PLY file.
+
+    Shares the same point selection / confidence / background / sky filtering
+    as `predictions_to_glb`, but returns just the point cloud (no camera
+    frustum meshes) since PLY point-cloud viewers (CloudCompare, MeshLab, ...)
+    expect a plain point set.
+
+    Args:
+        predictions: Same prediction dict as `predictions_to_glb`.
+        conf_thres: Percentage of low-confidence points to filter out
+        filter_by_frames: Frame filter specification ("all" or frame index)
+        mask_black_bg: Mask out black background pixels
+        mask_white_bg: Mask out white background pixels
+        mask_sky: Apply sky segmentation mask
+        target_dir: Output directory for intermediate files
+        prediction_mode: "Predicted Pointmap" or "Predicted Depthmap"
+        align_scene: Apply the same world-alignment transform used for GLB
+            export (first-camera-relative + OpenGL axis flip), so GLB/PLY
+            exports of the same predictions line up in the same frame.
+
+    Returns:
+        trimesh.PointCloud: Colored point cloud
+
+    Raises:
+        ValueError: If input predictions structure is invalid
+        ImportError: If trimesh is not available
+    """
+    if trimesh is None:
+        raise ImportError("trimesh is required for PLY export. Install with: pip install trimesh")
+
+    print("Building PLY point cloud")
+
+    vertices_3d, colors_rgb, extrinsics_matrices, _ = _prepare_point_cloud_data(
+        predictions,
+        conf_thres=conf_thres,
+        filter_by_frames=filter_by_frames,
+        mask_black_bg=mask_black_bg,
+        mask_white_bg=mask_white_bg,
+        mask_sky=mask_sky,
+        target_dir=target_dir,
+        prediction_mode=prediction_mode,
+    )
+
+    if align_scene:
+        opengl_conversion_matrix = get_opengl_conversion_matrix()
+        align_rotation = np.eye(4)
+        align_rotation[:3, :3] = Rotation.from_euler("y", 180, degrees=True).as_matrix()
+        initial_transformation = (
+            np.linalg.inv(extrinsics_matrices[0]) @ opengl_conversion_matrix @ align_rotation
+        )
+        vertices_3d = transform_points(initial_transformation, vertices_3d)
+
+    point_cloud_data = trimesh.PointCloud(vertices=vertices_3d, colors=colors_rgb)
+
+    print("PLY point cloud built")
+    return point_cloud_data
 
 
 def _apply_sky_mask(

@@ -745,6 +745,22 @@ def export_glb(predictions, output_path, args):
     print(f"GLB saved to {output_path}")
 
 
+def export_ply(predictions, output_path, args):
+    """Export predictions to PLY (point cloud only, no camera frustums)."""
+    from lingbot_map.vis import predictions_to_ply
+
+    point_cloud = predictions_to_ply(
+        predictions,
+        conf_thres=args.conf_threshold,
+        filter_by_frames="all",
+        mask_sky=args.mask_sky,
+        target_dir=os.path.dirname(output_path),
+        prediction_mode="Predicted Pointmap",
+    )
+    point_cloud.export(output_path)
+    print(f"PLY saved to {output_path}")
+
+
 def render_with_pipeline(npz_path, output_video, args, artifact_name=None):
     """Render NPZ predictions to video using the rgbd_render pipeline.
 
@@ -927,9 +943,11 @@ def process_scene(args, scene_name, image_folder, model, device, video_images=No
     video_path = os.path.join(args.output_folder, f"{scene_name}{args.video_suffix}.mp4")
     npz_path = os.path.join(args.output_folder, f"{scene_name}.npz")
     glb_path = os.path.join(args.output_folder, f"{scene_name}.glb")
+    ply_path = os.path.join(args.output_folder, f"{scene_name}.ply")
     result["output_video"] = video_path
     result["output_npz"] = npz_path if args.save_predictions else None
     result["output_glb"] = glb_path if args.save_glb else None
+    result["output_ply"] = ply_path if args.save_ply else None
 
     try:
         print(f"\n{'=' * 60}")
@@ -979,6 +997,9 @@ def process_scene(args, scene_name, image_folder, model, device, video_images=No
         if args.save_glb:
             export_glb(predictions, glb_path, args)
 
+        if args.save_ply:
+            export_ply(predictions, ply_path, args)
+
         if not args.no_render:
             print(f"Rendering video to {video_path}...")
             if not render_with_pipeline(
@@ -1020,11 +1041,16 @@ def render_npz_file(args, npz_path):
         name = os.path.splitext(os.path.basename(npz_path))[0]
         video_path = os.path.join(args.output_folder, f"{name}{args.video_suffix}.mp4")
         glb_path = os.path.join(args.output_folder, f"{name}.glb")
+        ply_path = os.path.join(args.output_folder, f"{name}.ply")
         result["output_video"] = video_path
         result["output_glb"] = glb_path if args.save_glb else None
+        result["output_ply"] = ply_path if args.save_ply else None
 
         if args.save_glb:
             export_glb(predictions, glb_path, args)
+
+        if args.save_ply:
+            export_ply(predictions, ply_path, args)
 
         if not args.no_render:
             print(f"Rendering {npz_path} -> {video_path}")
@@ -1259,6 +1285,7 @@ Examples:
 
     parser.add_argument("--save_predictions", action="store_true", help="Save per-scene predictions to NPZ")
     parser.add_argument("--save_glb", action="store_true", help="Export GLB alongside video")
+    parser.add_argument("--save_ply", action="store_true", help="Export PLY point cloud alongside video")
     parser.add_argument("--no_render", action="store_true", help="Skip video rendering")
     parser.add_argument("--npz_image_folder", type=str, default=None, help="Optional image folder for NPZ sky masking")
 
