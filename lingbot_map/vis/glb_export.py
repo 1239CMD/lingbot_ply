@@ -64,22 +64,29 @@ def _prepare_point_cloud_data(
             pass
 
     # Select prediction source
-    if "Pointmap" in prediction_mode:
+    if "Pointmap" in prediction_mode and "world_points" in predictions:
         print("Using Pointmap Branch")
-        if "world_points" in predictions:
-            pred_world_points = predictions["world_points"]
-            pred_world_points_conf = predictions.get(
-                "world_points_conf", np.ones_like(pred_world_points[..., 0])
-            )
-        else:
-            print("Warning: world_points not found, falling back to depth-based points")
-            pred_world_points = predictions["world_points_from_depth"]
-            pred_world_points_conf = predictions.get(
-                "depth_conf", np.ones_like(pred_world_points[..., 0])
-            )
+        pred_world_points = predictions["world_points"]
+        pred_world_points_conf = predictions.get(
+            "world_points_conf", np.ones_like(pred_world_points[..., 0])
+        )
     else:
-        print("Using Depthmap and Camera Branch")
-        pred_world_points = predictions["world_points_from_depth"]
+        if "Pointmap" in prediction_mode:
+            print("Warning: world_points not found, falling back to depth-based points")
+        else:
+            print("Using Depthmap and Camera Branch")
+
+        if "world_points_from_depth" in predictions:
+            pred_world_points = predictions["world_points_from_depth"]
+        else:
+            # Some model configs (e.g. GCTStream with enable_point=False) never
+            # populate world_points / world_points_from_depth at all - derive
+            # points from depth + camera pose instead (same helper the
+            # interactive viewer uses in PointCloudViewer._process_pred_dict).
+            from lingbot_map.utils.geometry import unproject_depth_map_to_point_map
+            pred_world_points = unproject_depth_map_to_point_map(
+                predictions["depth"], predictions["extrinsic"], predictions["intrinsic"]
+            )
         pred_world_points_conf = predictions.get(
             "depth_conf", np.ones_like(pred_world_points[..., 0])
         )
